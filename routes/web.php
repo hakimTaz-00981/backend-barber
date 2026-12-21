@@ -34,16 +34,18 @@ Route::prefix('admin')->name('admin.')->group(function () {
             Route::post('/{booking}/confirm',       [BookingController::class, 'confirm'])->name('confirm');
             Route::post('/{booking}/complete',      [BookingController::class, 'complete'])->name('complete');
             Route::post('/{booking}/cancel',        [BookingController::class, 'cancel'])->name('cancel');
+            Route::post('/{booking}/no-show',       [BookingController::class, 'markNoShow'])->name('no-show');
         });
 
         // Products
         Route::prefix('products')->name('products.')->group(function () {
-            Route::get('/',                 [ProductController::class, 'index'])->name('index');
-            Route::get('/create',           [ProductController::class, 'create'])->name('create');
-            Route::post('/',                [ProductController::class, 'store'])->name('store');
-            Route::get('/{product}/edit',   [ProductController::class, 'edit'])->name('edit');
-            Route::put('/{product}',        [ProductController::class, 'update'])->name('update');
-            Route::delete('/{product}',     [ProductController::class, 'destroy'])->name('destroy');
+            Route::get('/',                     [ProductController::class, 'index'])->name('index');
+            Route::get('/create',               [ProductController::class, 'create'])->name('create');
+            Route::post('/',                    [ProductController::class, 'store'])->name('store');
+            Route::get('/{product}/edit',       [ProductController::class, 'edit'])->name('edit');
+            Route::put('/{product}',            [ProductController::class, 'update'])->name('update');
+            Route::delete('/{product}',         [ProductController::class, 'destroy'])->name('destroy');
+            Route::post('/{product}/add-stock', [ProductController::class, 'addStock'])->name('add-stock');
         });
 
         // Orders

@@ -20,7 +20,7 @@ class DatabaseSeeder extends Seeder
             'name'      => 'Admin Hafer',
             'email'     => 'admin@haferbarber.com',
             'phone'     => '081200000001',
-            'password'  => Hash::make('password123'),
+            'password'  => Hash::make(''),
             'role'      => 'admin',
             'is_active' => true,
         ]);

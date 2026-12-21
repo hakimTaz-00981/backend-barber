@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Order;
+use App\Models\Product;
 use App\Services\FcmService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class OrderController extends Controller
 {
@@ -15,43 +17,140 @@ class OrderController extends Controller
     {
         $query = Order::with('customer:id,name,phone')->latest();
 
-        if ($request->filled('status'))         $query->where('status', $request->status);
-        if ($request->filled('payment_status')) $query->where('payment_status', $request->payment_status);
         if ($request->filled('search')) {
-            $query->where('order_code', 'like', '%'.$request->search.'%')
-                  ->orWhereHas('customer', fn($q) => $q->where('name', 'like', '%'.$request->search.'%'));
+            $search = $request->search;
+            $query->where(function ($q) use ($search) {
+                $q->where('order_code', 'like', "%{$search}%")
+                  ->orWhereHas('customer', fn($q2) =>
+                        $q2->where('name', 'like', "%{$search}%")
+                           ->orWhere('phone', 'like', "%{$search}%")
+                  );
+            });
         }
 
+        if ($request->filled('status'))         $query->where('status', $request->status);
+        if ($request->filled('payment_status')) $query->where('payment_status', $request->payment_status);
+        if ($request->filled('delivery_type'))  $query->where('delivery_type', $request->delivery_type);
+        if ($request->filled('date_from'))      $query->whereDate('created_at', '>=', $request->date_from);
+        if ($request->filled('date_to'))        $query->whereDate('created_at', '<=', $request->date_to);
+
         $orders = $query->paginate(15)->withQueryString();
-        return view('admin.orders.index', compact('orders'));
+
+        // Summary stats
+        $stats = [
+            'total'    => Order::count(),
+            'pending'  => Order::where('status', 'pending')->count(),
+            'unpaid'   => Order::where('payment_status', 'unpaid')->whereNotIn('status', ['cancelled'])->count(),
+            'shipping' => Order::whereIn('status', ['confirmed', 'processing', 'shipped'])->count(),
+        ];
+
+        return view('admin.orders.index', compact('orders', 'stats'));
     }
 
     public function show(Order $order)
     {
-        $order->load(['customer', 'items.product']);
+        $order->load(['customer', 'items.product', 'items.review']);
         return view('admin.orders.show', compact('order'));
     }
 
     public function updateStatus(Request $request, Order $order)
     {
-        $request->validate(['status' => 'required|in:confirmed,processing,shipped,delivered,cancelled,returned']);
+        $request->validate([
+            'status' => 'required|in:confirmed,processing,shipped,delivered,cancelled,returned',
+        ]);
 
-        $timestamps = ['shipped' => 'shipped_at', 'delivered' => 'delivered_at', 'cancelled' => 'cancelled_at'];
-        $update = ['status' => $request->status];
-        if (isset($timestamps[$request->status])) $update[$timestamps[$request->status]] = now();
+        $newStatus = $request->status;
 
-        $order->update($update);
+        // Validasi transisi status yang logis
+        $allowed = [
+            'pending'    => ['confirmed', 'cancelled'],
+            'confirmed'  => ['processing', 'cancelled'],
+            'processing' => ['shipped', 'cancelled'],
+            'shipped'    => ['delivered'],
+            'delivered'  => ['returned'],
+            'cancelled'  => [],
+            'returned'   => [],
+        ];
 
-        if ($request->status === 'shipped') {
+        if (! in_array($newStatus, $allowed[$order->status] ?? [])) {
+            $statusLabel = [
+                'pending' => 'Pending', 'confirmed' => 'Dikonfirmasi',
+                'processing' => 'Diproses', 'shipped' => 'Dikirim',
+                'delivered' => 'Diterima', 'cancelled' => 'Dibatalkan',
+            ];
+            return back()->with('error',
+                "Status tidak dapat diubah dari <strong>{$statusLabel[$order->status]}</strong> ke <strong>{$statusLabel[$newStatus] ?? $newStatus}</strong>."
+            );
+        }
+
+        DB::transaction(function () use ($order, $newStatus, $request) {
+            $update = ['status' => $newStatus];
+
+            $timestamps = [
+                'confirmed'  => 'confirmed_at',
+                'shipped'    => 'shipped_at',
+                'delivered'  => 'delivered_at',
+                'cancelled'  => 'cancelled_at',
+            ];
+
+            if (isset($timestamps[$newStatus])) {
+                $update[$timestamps[$newStatus]] = now();
+            }
+
+            if ($newStatus === 'cancelled' && $request->filled('cancel_reason')) {
+                $update['cancellation_reason'] = $request->cancel_reason;
+            }
+
+            $order->update($update);
+
+            // Kembalikan stok jika dibatalkan dari sisi admin
+            if ($newStatus === 'cancelled') {
+                foreach ($order->items as $item) {
+                    Product::find($item->product_id)?->increment('stock', $item->quantity);
+                }
+            }
+        });
+
+        if ($newStatus === 'shipped') {
             $this->fcm->orderShipped(\App\Models\User::find($order->customer_id), $order->order_code);
         }
 
-        return back()->with('success', 'Status pesanan diperbarui ke: ' . $request->status);
+        $labels = [
+            'confirmed'  => 'Dikonfirmasi',
+            'processing' => 'Sedang Diproses',
+            'shipped'    => 'Dikirim',
+            'delivered'  => 'Diterima',
+            'cancelled'  => 'Dibatalkan',
+            'returned'   => 'Dikembalikan',
+        ];
+
+        return back()->with('success',
+            "Pesanan <strong>{$order->order_code}</strong> berhasil diubah ke status <strong>{$labels[$newStatus]}</strong>."
+        );
     }
 
     public function confirmPayment(Order $order)
     {
-        $order->update(['payment_status' => 'paid', 'paid_at' => now()]);
-        return back()->with('success', 'Pembayaran dikonfirmasi.');
+        if ($order->payment_status === 'paid') {
+            return back()->with('error', 'Pembayaran pesanan ini sudah dikonfirmasi sebelumnya.');
+        }
+
+        if (in_array($order->status, ['cancelled', 'returned'])) {
+            return back()->with('error', 'Tidak dapat konfirmasi pembayaran untuk pesanan yang dibatalkan.');
+        }
+
+        $order->update([
+            'payment_status' => 'paid',
+            'paid_at'        => now(),
+            // Auto-confirm jika masih pending
+            'status'         => $order->status === 'pending' ? 'confirmed' : $order->status,
+            'confirmed_at'   => $order->status === 'pending' ? now() : $order->confirmed_at,
+        ]);
+
+        $this->fcm->orderConfirmed(\App\Models\User::find($order->customer_id), $order->order_code);
+
+        return back()->with('success',
+            "Pembayaran pesanan <strong>{$order->order_code}</strong> berhasil dikonfirmasi."
+        );
     }
 }
