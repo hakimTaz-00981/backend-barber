@@ -78,8 +78,10 @@ class OrderController extends Controller
                 'processing' => 'Diproses', 'shipped' => 'Dikirim',
                 'delivered' => 'Diterima', 'cancelled' => 'Dibatalkan',
             ];
+            $fromLabel = $statusLabel[$order->status] ?? $order->status;
+            $toLabel   = $statusLabel[$newStatus]    ?? $newStatus;
             return back()->with('error',
-                "Status tidak dapat diubah dari <strong>{$statusLabel[$order->status]}</strong> ke <strong>{$statusLabel[$newStatus] ?? $newStatus}</strong>."
+                "Status tidak dapat diubah dari <strong>{$fromLabel}</strong> ke <strong>{$toLabel}</strong>."
             );
         }
 
