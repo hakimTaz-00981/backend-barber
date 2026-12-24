@@ -129,18 +129,93 @@ class BarberController extends Controller
 
     /**
      * Slot tersedia barber pada tanggal tertentu.
+     * Generate on-the-fly dari work_schedule jika belum ada di tabel.
      */
     public function availableSlots(Request $request, User $barber): JsonResponse
     {
         $request->validate([
-            'date' => 'required|date|after_or_equal:today',
+            'date'          => 'required|date|after_or_equal:today',
+            'slot_duration' => 'nullable|integer|in:30,60,90',
         ]);
 
-        $slots = $barber->bookingSlots()
-            ->where('slot_date', $request->date)
-            ->where('status', 'available')
-            ->orderBy('start_time')
-            ->get(['id', 'start_time', 'end_time', 'status']);
+        $date     = $request->date;
+        $duration = (int) ($request->slot_duration ?? 60); // default 60 menit
+        $dow      = (int) date('w', strtotime($date));
+
+        // 1. Cek apakah tanggal ini di-override (libur, dsb)
+        $calOverride = \App\Models\WorkCalendar::where('barber_id', $barber->id)
+            ->where('work_date', $date)
+            ->first();
+
+        if ($calOverride && in_array($calOverride->status, ['day_off', 'holiday', 'fully_booked'])) {
+            return response()->json([
+                'success' => true,
+                'data'    => [],
+                'message' => 'Barber tidak tersedia pada tanggal ini.',
+            ]);
+        }
+
+        // 2. Ambil jam kerja — prioritas: calendar override > work_schedule
+        $schedule = $barber->workSchedules()
+            ->where('day_of_week', $dow)
+            ->where('is_active', true)
+            ->first();
+
+        // Tidak ada jadwal untuk hari ini (hari libur mingguan)
+        if (! $schedule && ! $calOverride) {
+            return response()->json([
+                'success' => true,
+                'data'    => [],
+                'message' => 'Barber tidak bekerja pada hari ini.',
+            ]);
+        }
+
+        $startTime = $calOverride?->start_time ?? $schedule?->start_time ?? '09:00:00';
+        $endTime   = $calOverride?->end_time   ?? $schedule?->end_time   ?? '18:00:00';
+
+        // 3. Ambil slot yang sudah ada di DB (termasuk yang sudah booked)
+        $existingSlots = \App\Models\BookingSlot::where('barber_id', $barber->id)
+            ->where('slot_date', $date)
+            ->get()
+            ->keyBy('start_time');
+
+        // 4. Generate semua slot dari rentang jam kerja
+        $slots   = [];
+        $current = strtotime($date . ' ' . $startTime);
+        $end     = strtotime($date . ' ' . $endTime);
+
+        while ($current + ($duration * 60) <= $end) {
+            $slotStart = date('H:i:s', $current);
+            $slotEnd   = date('H:i:s', $current + ($duration * 60));
+
+            $existing = $existingSlots[$slotStart] ?? null;
+
+            // Kalau sudah ada di DB dan statusnya booked/blocked, skip
+            if ($existing && $existing->status !== 'available') {
+                $current += ($duration * 60);
+                continue;
+            }
+
+            // Kalau belum ada di DB, create on-the-fly (lazy generation)
+            if (! $existing) {
+                $existing = \App\Models\BookingSlot::create([
+                    'barber_id'  => $barber->id,
+                    'slot_date'  => $date,
+                    'start_time' => $slotStart,
+                    'end_time'   => $slotEnd,
+                    'status'     => 'available',
+                ]);
+            }
+
+            $slots[] = [
+                'id'         => $existing->id,
+                'start_time' => $slotStart,
+                'end_time'   => $slotEnd,
+                'status'     => 'available',
+            ];
+
+            $current += ($duration * 60);
+        }
 
         return response()->json([
             'success' => true,

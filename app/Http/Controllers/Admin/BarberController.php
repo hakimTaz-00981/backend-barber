@@ -114,44 +114,71 @@ class BarberController extends Controller
     public function generateSlots(Request $request, User $barber)
     {
         $request->validate([
-            'date'         => 'required|date',
-            'slot_duration'=> 'required|integer|in:30,60,90',
+            'date'          => 'nullable|date',
+            'month'         => 'nullable|date_format:Y-m',
+            'slot_duration' => 'required|integer|in:30,60,90',
         ]);
 
-        $date     = $request->date;
         $duration = (int) $request->slot_duration;
+        $count    = 0;
 
-        // Cari jam kerja dari calendar atau schedule
-        $cal      = WorkCalendar::where('barber_id', $barber->id)->where('work_date', $date)->first();
-        $dow      = (int) date('w', strtotime($date));
-        $sch      = WorkSchedule::where('barber_id', $barber->id)->where('day_of_week', $dow)->where('is_active', true)->first();
-
-        $startTime = $cal?->start_time ?? $sch?->start_time ?? '09:00:00';
-        $endTime   = $cal?->end_time   ?? $sch?->end_time   ?? '18:00:00';
-
-        // Hapus slot lama yang available
-        BookingSlot::where('barber_id', $barber->id)
-            ->where('slot_date', $date)
-            ->where('status', 'available')
-            ->delete();
-
-        $current = strtotime($date . ' ' . $startTime);
-        $end     = strtotime($date . ' ' . $endTime);
-        $count   = 0;
-
-        while ($current + ($duration * 60) <= $end) {
-            $slotEnd = $current + ($duration * 60);
-            BookingSlot::create([
-                'barber_id'  => $barber->id,
-                'slot_date'  => $date,
-                'start_time' => date('H:i:s', $current),
-                'end_time'   => date('H:i:s', $slotEnd),
-                'status'     => 'available',
-            ]);
-            $current = $slotEnd;
-            $count++;
+        // Tentukan range tanggal yang akan di-generate
+        if ($request->filled('month')) {
+            [$y, $m]   = explode('-', $request->month);
+            $daysInMonth = cal_days_in_month(CAL_GREGORIAN, (int)$m, (int)$y);
+            $dates = [];
+            for ($d = 1; $d <= $daysInMonth; $d++) {
+                $dates[] = sprintf('%04d-%02d-%02d', $y, $m, $d);
+            }
+        } else {
+            $dates = [$request->date];
         }
 
-        return back()->with('success', "{$count} slot berhasil dibuat untuk {$date}.");
+        foreach ($dates as $date) {
+            // Skip hari yang sudah lewat
+            if ($date < now()->toDateString()) continue;
+
+            $dow = (int) date('w', strtotime($date));
+
+            // Cek override kalender
+            $cal = WorkCalendar::where('barber_id', $barber->id)->where('work_date', $date)->first();
+            if ($cal && in_array($cal->status, ['day_off', 'holiday'])) continue;
+
+            // Ambil jadwal
+            $sch = WorkSchedule::where('barber_id', $barber->id)
+                ->where('day_of_week', $dow)
+                ->where('is_active', true)
+                ->first();
+
+            if (! $sch && ! $cal) continue; // Tidak ada jadwal
+
+            $startTime = $cal?->start_time ?? $sch?->start_time ?? '09:00:00';
+            $endTime   = $cal?->end_time   ?? $sch?->end_time   ?? '18:00:00';
+
+            // Hapus slot available lama
+            \App\Models\BookingSlot::where('barber_id', $barber->id)
+                ->where('slot_date', $date)
+                ->where('status', 'available')
+                ->delete();
+
+            $current = strtotime($date . ' ' . $startTime);
+            $end     = strtotime($date . ' ' . $endTime);
+
+            while ($current + ($duration * 60) <= $end) {
+                $slotEnd = $current + ($duration * 60);
+                \App\Models\BookingSlot::create([
+                    'barber_id'  => $barber->id,
+                    'slot_date'  => $date,
+                    'start_time' => date('H:i:s', $current),
+                    'end_time'   => date('H:i:s', $slotEnd),
+                    'status'     => 'available',
+                ]);
+                $current = $slotEnd;
+                $count++;
+            }
+        }
+
+        $label = $request->filled('month') ? "bulan {$request->month}" : $request->date;
+        return back()->with('success', "{$count} slot berhasil dibuat untuk {$label}.");
     }
 }

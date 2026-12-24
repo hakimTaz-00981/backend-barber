@@ -142,13 +142,34 @@
             <div class="card-body">
                 <form method="POST" action="{{ route('admin.barbers.generate-slots', $barber) }}" class="space-y-4">
                     @csrf
-                    <div>
-                        <label class="form-label">Tanggal</label>
-                        <input type="date" name="date" required
-                               value="{{ old('date', request('date', '')) }}"
-                               min="{{ now()->toDateString() }}"
-                               class="form-input">
+
+                    <div x-data="{ mode: 'date' }">
+                        <label class="form-label">Mode Generate</label>
+                        <div class="flex gap-2 mb-3">
+                            <button type="button" @click="mode = 'date'"
+                                    :class="mode === 'date' ? 'bg-amber-500 text-zinc-900' : 'bg-zinc-100 text-zinc-600'"
+                                    class="btn btn-sm flex-1 justify-center">Per Tanggal</button>
+                            <button type="button" @click="mode = 'month'"
+                                    :class="mode === 'month' ? 'bg-amber-500 text-zinc-900' : 'bg-zinc-100 text-zinc-600'"
+                                    class="btn btn-sm flex-1 justify-center">1 Bulan</button>
+                        </div>
+
+                        <div x-show="mode === 'date'">
+                            <label class="form-label">Tanggal</label>
+                            <input type="date" name="date"
+                                   value="{{ old('date', request('date', '')) }}"
+                                   min="{{ now()->toDateString() }}"
+                                   class="form-input">
+                        </div>
+                        <div x-show="mode === 'month'" x-cloak>
+                            <label class="form-label">Bulan</label>
+                            <input type="month" name="month"
+                                   value="{{ old('month', $month) }}"
+                                   class="form-input">
+                            <p class="form-hint">Generate semua hari kerja dalam bulan ini.</p>
+                        </div>
                     </div>
+
                     <div>
                         <label class="form-label">Durasi per Slot</label>
                         <select name="slot_duration" class="form-select">
@@ -159,7 +180,7 @@
                         <p class="form-hint">Slot lama yang belum terisi akan diganti.</p>
                     </div>
                     <button type="submit" class="btn btn-secondary w-full"
-                            data-confirm="Generate ulang slot untuk tanggal ini?">
+                            data-confirm="Generate ulang slot untuk tanggal/bulan ini?">
                         Generate Slot
                     </button>
                 </form>
