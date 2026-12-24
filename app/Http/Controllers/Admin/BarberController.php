@@ -77,8 +77,8 @@ class BarberController extends Controller
             ];
         }
 
-        $prevMonth = now()->setYear($year)->setMonth($mon)->subMonth()->format('Y-m');
-        $nextMonth = now()->setYear($year)->setMonth($mon)->addMonth()->format('Y-m');
+        $prevMonth = now()->setYear((int)$year)->setMonth((int)$mon)->subMonth()->format('Y-m');
+        $nextMonth = now()->setYear((int)$year)->setMonth((int)$mon)->addMonth()->format('Y-m');
 
         return view('admin.barbers.calendar', compact(
             'barber', 'calendarDays', 'month', 'prevMonth', 'nextMonth', 'year', 'mon'
